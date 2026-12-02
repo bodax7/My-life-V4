@@ -1,10 +1,11 @@
 // عامل الخدمة: يحفظ ملفات التطبيق للعمل بدون إنترنت.
 // ⚠️ غيّر رقم الإصدار مع كل تحديث لملفات الواجهة حتى يحصل المستخدمون على النسخة الجديدة.
-const VERSION = 'mylife-v1.17.1';
+const VERSION = 'mylife-v1.17.3';
 const SHELL = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // كل ملف لوحده: لو ملف واحد ناقص على الموقع، الباقي يتحفظ والتطبيق يفضل يفتح من غير نت
+  e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(f => c.add(new Request(f, { cache: 'reload' })).catch(() => null)))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -35,7 +36,17 @@ self.addEventListener('fetch', (e) => {
   }
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;   // طلبات Supabase لا تُخزن هنا
   if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).catch(() => caches.match('index.html')));
+    // النت الأول بس بحد أقصى 4 ثواني (النت الضعيف أو «واي فاي من غير إنترنت» كان بيعلّق) — وبعدين النسخة المحفوظة على الموبايل
+    e.respondWith((async () => {
+      const cache = await caches.open(VERSION);
+      const fromCache = async () => (await cache.match('index.html')) || (await cache.match('./')) || (await caches.match('index.html', { ignoreSearch: true }))
+        || new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body dir="rtl" style="font-family:sans-serif;padding:32px;text-align:center"><h2>محتاج نت أول مرة</h2><p>افتح التطبيق مرة واحدة وانت على نت علشان يتحفظ على الموبايل — بعد كده هيفتح من غير نت.</p><button onclick="location.reload()">جرّب تاني</button>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      try {
+        const net = fetch(e.request).then(r => { if (r.ok && r.type === 'basic' && /\/(index\.html)?$/.test(new URL(r.url).pathname)) cache.put('index.html', r.clone()).catch(() => {}); return r; });
+        const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000));
+        return await Promise.race([net, timeout]);
+      } catch { return fromCache(); }
+    })());
     return;
   }
   // ملف الإعدادات: الشبكة أولاً حتى تظهر التعديلات فوراً
